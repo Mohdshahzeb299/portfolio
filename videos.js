@@ -250,5 +250,19 @@ window.PORTFOLIO_FILMS = [
     "tone": "violet",
     "description": "",
     "selected": false
+  },
+  {
+    "id": "wW2j3LugT7Q",
+    "title": "Fire Sequence",
+    "category": "Motion",
+    "label": "Horizontal film",
+    "format": "landscape",
+    "source": "https://youtu.be/wW2j3LugT7Q",
+    "poster": "https://i.ytimg.com/vi/wW2j3LugT7Q/hqdefault.jpg",
+    "tone": "coral",
+    "description": "A cinematic fire sequence from my motion design portfolio.",
+    "sourceTitle": "Fire sequence",
+    "focus": "Cinematic Fire Sequence",
+    "selected": true
   }
 ];
