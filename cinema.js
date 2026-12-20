@@ -43,50 +43,134 @@ const thumb=document.createElement('div');thumb.className='film-thumb';const pos
 const top=document.createElement('span');top.className='portrait-top';top.textContent=`${String(grid.children.length+1).padStart(2,'0')} / ${film.format==='landscape'?'16:9':'9:16'}`;const play=document.createElement('span');play.className='portrait-play';play.textContent=film.source?'▶':'↗';const badge=document.createElement('span');badge.className='thumb-badge';badge.textContent=film.source?(film.demo?'ANIMATION DEMO':'WATCH FILM'):'COMING SOON';thumb.append(top,play,badge);
 const label=document.createElement('small');label.textContent=film.label||film.category;const title=document.createElement('strong');title.textContent=film.title;const duration=document.createElement('span');duration.className='film-duration';duration.textContent=film.duration||'Watch on YouTube';card.append(thumb,label,title,duration);card.addEventListener('click',()=>{if(!suppressClick)open(index);});grid.append(card);card.classList.add("card-visible");
 });const available=films.filter(f=>(f.format||'portrait')===format&&f.source).length;find('#row-count').textContent=`${available} ${available===1?'film':'films'} · Swipe, drag, or use arrows`;syncRail(true);}
-/* Compact floating rail. Wheel, swipe, drag, and keyboard share native scrolling. */
-const runway=find('.film-runway'),pin=find('.film-pin'),meter=find('.rail-meter span');
-const motionOK=()=>!document.documentElement.classList.contains('motion-paused')&&!matchMedia('(prefers-reduced-motion: reduce)').matches;
-const maxScroll=()=>Math.max(0,grid.scrollWidth-grid.clientWidth);
-let frame=0,drag=null,hover=null,target=0,inView=false,lastTime=0,nativeTouchUntil=0,loopCount=0,cycle=0,lastWritten=0,keyboardFocus=false;
-window.addEventListener("keydown",()=>keyboardFocus=true);
-function syncRail(reset=false){runway.classList.remove('rail-pinned');
-const previousCycle=cycle,position=previousCycle?(grid.scrollLeft-previousCycle)/previousCycle:0;
-if(reset===true){const originals=[...grid.children];loopCount=originals.length;originals.forEach(card=>card.dataset.loop='main');if(loopCount>1){const copy=()=>originals.map(card=>{const clone=card.cloneNode(true);clone.dataset.loop='copy';clone.tabIndex=-1;clone.setAttribute('aria-hidden','true');clone.addEventListener('click',()=>{if(!suppressClick)open(Number(clone.dataset.index));});return clone;});grid.prepend(...copy());grid.append(...copy());}}
-cycle=loopCount>1?loopCount*((grid.firstElementChild?.offsetWidth||220)+(parseFloat(getComputedStyle(grid).gap)||36)):0;
-grid.scrollLeft=cycle?(reset===true?cycle:cycle+position*cycle):0;target=grid.scrollLeft;normalize();lastWritten=grid.scrollLeft;decorate(performance.now());wake();}
-function normalize(){if(!cycle)return;const shift=Math.floor((grid.scrollLeft-cycle)/cycle)*cycle;if(shift){grid.scrollLeft-=shift;target-=shift;if(drag&&!drag.touch)drag.left-=shift;}}
+/* Film rail physics, modelled on iOS scrolling.
+   - A finger or mouse drags the rail 1:1. Vertical swipes are left to the page (touch-action: pan-y).
+   - On release, the throw's speed projects where momentum would carry it (THROW_TIME), the way iOS
+     predicts a scroll's resting point. The rail lands on the film nearest that point: a gentle swipe moves
+     one film, a hard flick several. The landing is a critically damped spring tuned to the release:
+     it leaves at the finger's exact speed, slows from the first frame and never overshoots.
+   - Arrows, keys, trackpad and settling use a critically damped spring (no bounce), like SwiftUI's .smooth.
+   - Touching the rail while it moves catches it, like iOS; that touch doesn't open a film.
+   - The rail loops: whole copies of the films sit either side, and the position shifts by one loop when
+     needed. The copies are identical, so the shift is invisible.
+   - Layout is measured once per width change; each frame restyles only the cards near the viewport. */
+const runway=find('.film-runway'),pin=find('.film-pin'),meter=find('.rail-meter span'),positionLabel=find('#rail-position'),prevButton=find('#film-prev'),nextButton=find('#film-next');
+const root=document.documentElement,reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+const motionOK=()=>!root.classList.contains('motion-paused')&&!reducedMotion.matches;
+const THROW_TIME=325;       // ms: how far momentum carries a throw (projection = speed × time)
+const SETTLE_RESPONSE=500;  // ms: critically damped spring for arrows, keys and settling
+const WHEEL_RESPONSE=200;   // ms: spring that follows trackpad and wheel input
+const LOOP_BUFFER=2400;     // px of repeated films kept on each side
+let frame=0,lastTime=0,inView=false,keyboardFocus=false;
+let loopCount=0,cycle=0,copies=0,cards=[],indices=[],cardWidth=220,step=256,viewWidth=0,snapBase=0,maxLeft=0;
+let pos=0,vel=0,lastWritten=-1,lastLabel='',lastMeter='';     // pos in px, vel in px/ms
+let mode='idle',goal=0,response=SETTLE_RESPONSE;               // idle | held | drag | spring | wheel
+let pointer=null,hover=null,gesture=0,wheelTimer=0,externalTimer=0,layoutWidth=root.clientWidth;
+grid.classList.add('physics');
+window.addEventListener('keydown',()=>keyboardFocus=true);
 
-function decorate(time){const max=maxScroll(),progress=cycle?((grid.scrollLeft-cycle)%cycle+cycle)%cycle/cycle:(max?grid.scrollLeft/max:0);meter.style.transform=`scaleX(${max?Math.max(.035,progress):1})`;
-const cards=[...grid.children],width=grid.clientWidth,center=width/2;
-cards.forEach((card,i)=>{const x=card.offsetLeft-grid.offsetLeft+card.offsetWidth/2-grid.scrollLeft-center,normalized=x/(width*.5),edge=Math.min(1,Math.abs(normalized)),active=hover?.card===card;
-if(motionOK()){const bob=Math.sin(time*.0008+Number(card.dataset.index)*1.15)*8,drift=Math.cos(time*.0006+Number(card.dataset.index)*.9)*1.3;
-card.style.transform=`perspective(1200px) translate3d(0,${bob+(active?-10:edge*8)}px,${active?22:-edge*45}px) rotateY(${-normalized*9+(active?hover.x*7:0)}deg) rotateX(${active?-hover.y*5:0}deg) rotateZ(${drift+normalized*1.8}deg) scale(${1-edge*.055})`;
-}else card.style.transform='none';
-card.style.opacity=String(1-Math.max(0,edge-.63)*.55);});
-const gap=parseFloat(getComputedStyle(grid).gap)||36,padding=parseFloat(getComputedStyle(grid).paddingLeft)||0,step=(cards[0]?.offsetWidth||220)+gap;
-const current=loopCount?((Math.round((grid.scrollLeft+center-padding-(cards[0]?.offsetWidth||220)/2)/step)%loopCount)+loopCount)%loopCount+1:0;
-find('#rail-position').textContent=cards.length?`${String(current).padStart(2,'0')} / ${String(loopCount).padStart(2,'0')}`:'No films yet';find('#film-prev').disabled=loopCount<2;find('#film-next').disabled=loopCount<2;}
-function tick(time){frame=0;if(!inView||document.hidden)return;const dt=Math.min(40,time-(lastTime||time));lastTime=time;
-if(time<nativeTouchUntil)target=grid.scrollLeft;
-if(motionOK()&&!drag&&time>=nativeTouchUntil){const difference=target-grid.scrollLeft;if(Math.abs(difference)>.7){const move=difference*(1-Math.exp(-dt/110));grid.scrollLeft=Math.abs(move)<1?target:grid.scrollLeft+move;}else if(Math.abs(difference)>.01)grid.scrollLeft=target;}
-normalize();lastWritten=grid.scrollLeft;decorate(time);if(motionOK())frame=requestAnimationFrame(tick);}
-function wake(){if(!frame&&inView&&!document.hidden){lastTime=0;frame=requestAnimationFrame(tick);}}
-function browse(left){target=cycle?left:Math.max(0,Math.min(maxScroll(),left));if(!motionOK()){grid.scrollLeft=target;normalize();lastWritten=grid.scrollLeft;decorate(0);}else wake();}
-new IntersectionObserver(entries=>{inView=entries[0].isIntersecting;if(inView)wake();else if(frame){cancelAnimationFrame(frame);frame=0;}},{rootMargin:'100px'}).observe(pin);
-const advance=()=>{const step=(grid.firstElementChild?.offsetWidth||220)+(parseFloat(getComputedStyle(grid).gap)||36);return step*Math.max(1,Math.round(grid.clientWidth*.6/step));};
-find('#film-prev').addEventListener('click',()=>browse(target-advance()));find('#film-next').addEventListener('click',()=>browse(target+advance()));
-grid.addEventListener('wheel',e=>{if(e.ctrlKey||loopCount<2)return;const horizontal=Math.abs(e.deltaX)>Math.abs(e.deltaY);if(!horizontal&&!e.shiftKey)return;const delta=horizontal?e.deltaX:e.deltaY;const amount=delta*(e.deltaMode===1?20:e.deltaMode===2?grid.clientWidth:1);e.preventDefault();browse(target+amount);},{passive:false});
-grid.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();browse(e.key==='Home'?cycle:e.key==='End'?cycle+(loopCount-1)*((grid.firstElementChild?.offsetWidth||220)+(parseFloat(getComputedStyle(grid).gap)||36)):target+(e.key==='ArrowRight'?1:-1)*grid.clientWidth*.45);});
-grid.addEventListener('focusin',e=>{if(!keyboardFocus||!e.target.matches('.film-card'))return;const card=e.target;browse(card.offsetLeft-grid.offsetLeft+card.offsetWidth/2-grid.clientWidth/2);});
-grid.addEventListener('pointerdown',e=>{keyboardFocus=false;if(e.pointerType!=='mouse'||e.button!==0)return;drag={x:e.clientX,left:grid.scrollLeft};suppressClick=false;});
-grid.addEventListener('pointermove',e=>{const card=e.target.closest('.film-card');if(card){const box=card.getBoundingClientRect();hover={card,x:(e.clientX-box.left)/box.width-.5,y:(e.clientY-box.top)/box.height-.5};}else hover=null;
-if(!drag||e.buttons!==1)return;const dx=e.clientX-drag.x;if(Math.abs(dx)>6){suppressClick=true;grid.classList.add('dragging');target=cycle?drag.left-dx:Math.max(0,Math.min(maxScroll(),drag.left-dx));grid.scrollLeft=target;normalize();lastWritten=grid.scrollLeft;}});
-grid.addEventListener('pointerleave',()=>hover=null);grid.addEventListener('pointercancel',()=>{drag=null;grid.classList.remove('dragging');});
-window.addEventListener('pointerup',()=>{drag=null;grid.classList.remove('dragging');setTimeout(()=>suppressClick=false,0);});
-// Touch uses native momentum, without the desktop smoothing loop fighting it.
-grid.addEventListener('touchstart',()=>{drag={touch:true};},{passive:true});grid.addEventListener('touchend',()=>{drag=null;nativeTouchUntil=performance.now()+1500;target=grid.scrollLeft;},{passive:true});
-grid.addEventListener('scroll',()=>{if(Math.abs(grid.scrollLeft-lastWritten)>.5){target=grid.scrollLeft;lastWritten=grid.scrollLeft;}if(drag?.touch||!motionOK())target=grid.scrollLeft;if(drag?.touch||!motionOK()||performance.now()<nativeTouchUntil){normalize();target=grid.scrollLeft;}if(!motionOK())decorate(0);},{passive:true});
-window.addEventListener('resize',syncRail);new MutationObserver(syncRail).observe(document.documentElement,{attributes:true,attributeFilter:['class']});matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change',syncRail);document.addEventListener('visibilitychange',wake);
+/* ---------- layout ---------- */
+function measure(){const style=getComputedStyle(grid);cards=[...grid.children];indices=cards.map(card=>Number(card.dataset.index));
+cardWidth=cards[0]?parseFloat(getComputedStyle(cards[0]).width)||cards[0].offsetWidth:220;step=cardWidth+(parseFloat(style.columnGap)||0);
+viewWidth=grid.getBoundingClientRect().width;snapBase=(parseFloat(style.paddingLeft)||0)+cardWidth/2-viewWidth/2;maxLeft=Math.max(0,grid.scrollWidth-grid.clientWidth);
+cycle=loopCount>1?loopCount*step:0;}
+const snapLeft=i=>snapBase+i*step;                                                       // scroll position that centres card i
+const nearest=x=>Math.max(0,Math.min(cards.length-1,Math.round((x-snapBase)/step)));
+function buildLoop(count){grid.querySelectorAll('[data-loop="copy"]').forEach(card=>card.remove());if(count<1)return;const originals=[...grid.querySelectorAll('[data-loop="main"]')];
+const copy=()=>originals.map(card=>{const clone=card.cloneNode(true);clone.dataset.loop='copy';clone.tabIndex=-1;clone.setAttribute('aria-hidden','true');clone.style.transform='';clone.style.opacity='';clone.addEventListener('click',()=>{if(!suppressClick)open(Number(clone.dataset.index));});return clone;});
+for(let i=0;i<count;i++){grid.prepend(...copy());grid.append(...copy());}}
+function syncRail(reset=false){runway.classList.remove('rail-pinned');
+const offset=cards.length&&step?(pos-snapBase)/step-copies*loopCount:0;                 // position in films, from the first original
+if(reset===true){[...grid.children].forEach(card=>card.dataset.loop='main');loopCount=grid.children.length;copies=-1;}
+const first=grid.querySelector('[data-loop="main"]'),width=first?parseFloat(getComputedStyle(first).width)||first.offsetWidth:220;
+const loop=loopCount>1?loopCount*(width+(parseFloat(getComputedStyle(grid).columnGap)||0)):0,wanted=loop?Math.max(1,Math.ceil(LOOP_BUFFER/loop)):0;
+if(wanted!==copies){buildLoop(wanted);copies=wanted;}
+measure();clearTimeout(wheelTimer);pointer=null;grid.classList.remove('dragging');
+pos=snapLeft(copies*loopCount+(reset===true?0:Math.round(offset)));vel=0;goal=pos;mode='idle';
+prevButton.disabled=loopCount<2;nextButton.disabled=loopCount<2;write();decorate(performance.now(),16);wake();}
+// Shift by whole loops (identical content, so invisible) to stay in the middle copy.
+function shiftLoop(){if(!cycle)return;const shift=Math.floor((pos-(snapBase+copies*cycle-step/2))/cycle)*cycle;if(!shift)return;
+pos-=shift;goal-=shift;if(pointer)pointer.origin-=shift;}
+function write(){const x=Math.max(0,Math.min(maxLeft,pos));if(Math.abs(x-lastWritten)>.01){grid.scrollLeft=x;lastWritten=x;}}
+
+/* ---------- motion ---------- */
+function springStep(dt){const w=2*Math.PI/response,d=pos-goal,c=vel+w*d,e=Math.exp(-w*dt);   // exact critically damped spring
+pos=goal+(d+c*dt)*e;vel=(vel-w*c*dt)*e;
+if(mode==='spring'&&Math.abs(pos-goal)<.25&&Math.abs(vel)<.004){pos=goal;vel=0;mode='idle';}}
+function springTo(target,velocity=vel,ms=SETTLE_RESPONSE){goal=target;vel=velocity;response=ms;mode='spring';wake();}
+// Land on `target`, leaving at `velocity`. A critically damped spring with response π·distance/speed starts with
+// zero acceleration, so it carries on the throw seamlessly, decelerates throughout and stops without overshoot.
+function land(target,velocity){const distance=target-pos;let ms=SETTLE_RESPONSE;
+if(Math.abs(velocity)>.05&&Math.sign(velocity)===Math.sign(distance)&&Math.abs(distance)>1)ms=Math.max(280,Math.min(1200,Math.PI*distance/velocity));
+springTo(target,velocity,ms);}
+function settle(velocity=0){land(snapLeft(nearest(pos+velocity*THROW_TIME)),velocity);}
+function go(index){const target=snapLeft(Math.max(0,Math.min(cards.length-1,index)));
+if(!motionOK()){pos=target;vel=0;mode='idle';shiftLoop();write();decorate(performance.now(),16);return;}springTo(target);}
+const heading=()=>nearest(mode==='spring'?goal:pos);           // the film the rail is on, or headed to
+
+function decorate(time,dt){
+const progress=cycle?((((pos-snapBase)%cycle)+cycle)%cycle)/cycle:(maxLeft?pos/maxLeft:0),meterValue=`scaleX(${maxLeft?Math.max(.035,progress).toFixed(4):1})`;
+if(meterValue!==lastMeter){meter.style.transform=meterValue;lastMeter=meterValue;}
+const half=viewWidth/2,reach=half+cardWidth,motion=motionOK(),ease=1-Math.exp(-dt/110);
+for(let i=0;i<cards.length;i++){const offset=snapBase+i*step-pos;if(Math.abs(offset)>reach)continue; // off-screen cards are left alone
+const card=cards[i],normalized=offset/half,edge=Math.min(1,Math.abs(normalized));
+if(motion){const on=hover?.card===card,n=indices[i];
+// The hover lift and tilt ease in and out rather than jumping.
+card._lift=(card._lift||0)+((on?1:0)-(card._lift||0))*ease;card._hx=(card._hx||0)+((on?hover.x:0)-(card._hx||0))*ease;card._hy=(card._hy||0)+((on?hover.y:0)-(card._hy||0))*ease;
+const lift=card._lift,bob=Math.sin(time*.0008+n*1.15)*8,drift=Math.cos(time*.0006+n*.9)*1.3;
+card.style.transform=`perspective(1200px) translate3d(0,${(bob+edge*8*(1-lift)-10*lift).toFixed(2)}px,${(-edge*45*(1-lift)+22*lift).toFixed(2)}px) rotateY(${(-normalized*9+card._hx*7).toFixed(2)}deg) rotateX(${(-card._hy*5).toFixed(2)}deg) rotateZ(${(drift+normalized*1.8).toFixed(2)}deg) scale(${(1-edge*.055).toFixed(4)})`;
+}else if(card.style.transform!=='none')card.style.transform='none';
+const opacity=(1-Math.max(0,edge-.63)*.55).toFixed(2);if(card._opacity!==opacity){card.style.opacity=opacity;card._opacity=opacity;}}
+const label=loopCount?`${String(nearest(pos)%loopCount+1).padStart(2,'0')} / ${String(loopCount).padStart(2,'0')}`:'No films yet';
+if(label!==lastLabel){positionLabel.textContent=label;lastLabel=label;}}
+
+function tick(time){frame=0;if(document.hidden)return;const dt=Math.min(50,lastTime?time-lastTime:16.7);lastTime=time;
+if(mode==='spring'||mode==='wheel')springStep(dt);
+shiftLoop();write();decorate(time,dt);
+if(mode!=='idle'&&mode!=='held'||motionOK()&&inView)frame=requestAnimationFrame(tick);}
+function wake(){if(!frame&&!document.hidden){lastTime=0;frame=requestAnimationFrame(tick);}}
+new IntersectionObserver(entries=>{inView=entries[0].isIntersecting;if(inView)wake();},{rootMargin:'100px'}).observe(pin);
+
+/* ---------- input ---------- */
+prevButton.addEventListener('click',()=>go(heading()-1));nextButton.addEventListener('click',()=>go(heading()+1)); // one film per press
+grid.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const home=copies*loopCount;
+go(e.key==='Home'?home:e.key==='End'?home+loopCount-1:heading()+(e.key==='ArrowRight'?1:-1));});
+grid.addEventListener('focusin',e=>{if(!keyboardFocus||!e.target.matches('.film-card'))return;const i=cards.indexOf(e.target);if(i>=0)go(i);});
+// Trackpad and shift-wheel: follow the input with a quick spring, then settle on the nearest film.
+grid.addEventListener('wheel',e=>{if(e.ctrlKey||loopCount<2||pointer)return;const horizontal=Math.abs(e.deltaX)>Math.abs(e.deltaY);if(!horizontal&&!e.shiftKey)return;e.preventDefault();
+const delta=(horizontal?e.deltaX:e.deltaY)*(e.deltaMode===1?20:e.deltaMode===2?viewWidth:1);
+if(mode!=='wheel'){goal=pos;mode='wheel';response=WHEEL_RESPONSE;}goal+=delta;
+if(!motionOK()){pos=goal;vel=0;}
+clearTimeout(wheelTimer);wheelTimer=setTimeout(()=>{if(mode!=='wheel')return;if(motionOK())springTo(snapLeft(nearest(goal)));else go(nearest(goal));},140);wake();},{passive:false});
+
+function trackHover(e){const card=e.target.closest('.film-card');if(card){const box=card.getBoundingClientRect();hover={card,x:(e.clientX-box.left)/box.width-.5,y:(e.clientY-box.top)/box.height-.5};}else hover=null;}
+// Release speed: least-squares slope of the last 100 ms of finger positions; zero if the finger had come to rest.
+function releaseVelocity(samples,upTime){const last=samples[samples.length-1];if(!last||upTime-last.t>60)return 0;const recent=samples.filter(s=>last.t-s.t<=100);if(recent.length<2)return 0;
+let mt=0,mx=0;for(const s of recent){mt+=s.t;mx+=s.x;}mt/=recent.length;mx/=recent.length;let num=0,den=0;for(const s of recent){num+=(s.t-mt)*(s.x-mx);den+=(s.t-mt)**2;}
+return den<1?0:Math.max(-8,Math.min(8,-num/den));}
+grid.addEventListener('pointerdown',e=>{keyboardFocus=false;if(pointer||e.pointerType==='mouse'&&e.button!==0)return;
+const moving=(mode==='spring'||mode==='wheel')&&Math.abs(vel)>.03;suppressClick=moving; // a touch that catches the moving rail only stops it
+gesture++;clearTimeout(wheelTimer);if(mode!=='idle'){vel=0;mode='held';}
+pointer={id:e.pointerId,type:e.pointerType,startX:e.clientX,startY:e.clientY,origin:pos,dragging:false,samples:[]};});
+grid.addEventListener('pointermove',e=>{if(!pointer||e.pointerId!==pointer.id){if(e.pointerType!=='touch'&&!pointer)trackHover(e);return;}
+const dx=e.clientX-pointer.startX,dy=e.clientY-pointer.startY;
+if(!pointer.dragging){if(Math.abs(dx)<(pointer.type==='mouse'?4:8)||pointer.type!=='mouse'&&Math.abs(dy)>Math.abs(dx))return; // vertical swipes belong to the page
+pointer.dragging=true;pointer.startX=e.clientX;pointer.origin=pos;suppressClick=true;hover=null;vel=0;mode='drag';grid.classList.add('dragging');try{grid.setPointerCapture(e.pointerId);}catch{}}
+const events=e.getCoalescedEvents?.().length?e.getCoalescedEvents():[e];for(const ev of events)pointer.samples.push({t:ev.timeStamp,x:ev.clientX});
+while(pointer.samples.length>2&&e.timeStamp-pointer.samples[0].t>150)pointer.samples.shift();
+pos=pointer.origin-(e.clientX-pointer.startX);wake();});
+function endPointer(e){if(!pointer||e.pointerId!==pointer.id)return;const p=pointer;pointer=null;grid.classList.remove('dragging');
+if(p.dragging)settle(e.type==='pointerup'?releaseVelocity(p.samples,e.timeStamp):0);else if(mode==='held')settle();
+// Touch taps reach `click` a moment after pointerup, so keep a drag's click suppressed a little longer.
+const token=gesture;setTimeout(()=>{if(token===gesture)suppressClick=false;},p.type==='mouse'?0:350);}
+window.addEventListener('pointerup',endPointer);window.addEventListener('pointercancel',endPointer);
+grid.addEventListener('pointerleave',()=>hover=null);
+// Something else moved the rail (focus, find-in-page, assistive tech): adopt it, then settle on a film.
+grid.addEventListener('scroll',()=>{const x=grid.scrollLeft;if(Math.abs(x-lastWritten)<=1||pointer)return;pos=lastWritten=x;
+if(mode==='idle'||mode==='held'){vel=0;clearTimeout(externalTimer);externalTimer=setTimeout(()=>{if(mode==='idle')settle();},150);}decorate(performance.now(),16);wake();},{passive:true});
+// Phones fire resize when the address bar slides on vertical scroll; only a width change needs a re-measure.
+window.addEventListener('resize',()=>{const width=root.clientWidth;if(width===layoutWidth)return;layoutWidth=width;syncRail();});
+new MutationObserver(syncRail).observe(root,{attributes:true,attributeFilter:['class']});reducedMotion.addEventListener('change',syncRail);document.addEventListener('visibilitychange',wake);
 grid.addEventListener('pointerover',e=>{if(e.target.closest('.film-card')){document.querySelector('.cursor').classList.add('active');document.querySelector('.cursor span').textContent='Watch';}});grid.addEventListener('pointerleave',()=>{document.querySelector('.cursor').classList.remove('active');document.querySelector('.cursor span').textContent='Explore';});render();
 
 }
